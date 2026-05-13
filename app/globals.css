@@ -1,0 +1,227 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap');
+
+:root {
+  --font-display: 'Orbitron', monospace;
+  --font-mono: 'Share Tech Mono', monospace;
+  --signal: #00FFB3;
+  --wave: #0066FF;
+  --plasma: #FF3366;
+  --dark: #050A0E;
+  --panel: #0A1520;
+  --border: #1A3050;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--dark);
+  color: #E0F0FF;
+  font-family: 'Space Mono', monospace;
+  overflow-x: hidden;
+}
+
+/* Scan line effect */
+body::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--signal), transparent);
+  animation: scanline 4s linear infinite;
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.4;
+}
+
+@keyframes scanline {
+  0% { top: 0; }
+  100% { top: 100vh; }
+}
+
+/* Grid background */
+.grid-bg {
+  background-image: 
+    linear-gradient(rgba(0, 102, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 102, 255, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Panel styles */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  position: relative;
+  overflow: hidden;
+}
+
+.panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--signal), transparent);
+  opacity: 0.6;
+}
+
+/* Glow effects */
+.glow-signal {
+  box-shadow: 0 0 20px rgba(0, 255, 179, 0.15), 0 0 40px rgba(0, 255, 179, 0.05);
+}
+
+.glow-wave {
+  box-shadow: 0 0 20px rgba(0, 102, 255, 0.2), 0 0 40px rgba(0, 102, 255, 0.05);
+}
+
+.text-glow {
+  text-shadow: 0 0 10px currentColor;
+}
+
+/* Input styles */
+.tech-input {
+  background: rgba(0, 102, 255, 0.05);
+  border: 1px solid var(--border);
+  color: #E0F0FF;
+  font-family: 'Share Tech Mono', monospace;
+  transition: all 0.2s;
+  outline: none;
+}
+
+.tech-input:focus {
+  border-color: var(--signal);
+  background: rgba(0, 255, 179, 0.05);
+  box-shadow: 0 0 0 1px rgba(0, 255, 179, 0.2);
+}
+
+/* Button */
+.btn-primary {
+  background: linear-gradient(135deg, rgba(0, 255, 179, 0.15), rgba(0, 102, 255, 0.15));
+  border: 1px solid var(--signal);
+  color: var(--signal);
+  font-family: 'Orbitron', monospace;
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  transition: all 0.2s;
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-primary:hover {
+  background: linear-gradient(135deg, rgba(0, 255, 179, 0.25), rgba(0, 102, 255, 0.25));
+  box-shadow: 0 0 20px rgba(0, 255, 179, 0.3);
+  transform: translateY(-1px);
+}
+
+.btn-primary:active {
+  transform: translateY(0);
+}
+
+/* Radar animation */
+@keyframes radar-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.radar-sweep {
+  animation: radar-sweep 3s linear infinite;
+  transform-origin: center;
+}
+
+/* Blink */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.blink {
+  animation: blink 1s step-end infinite;
+}
+
+/* Value display */
+.value-display {
+  font-family: 'Orbitron', monospace;
+  color: var(--signal);
+  text-shadow: 0 0 8px rgba(0, 255, 179, 0.5);
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: var(--dark);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--signal);
+}
+
+/* Select override */
+select option {
+  background: var(--panel);
+  color: #E0F0FF;
+}
+
+/* Tab style */
+.tab-active {
+  border-bottom: 2px solid var(--signal);
+  color: var(--signal);
+}
+
+/* Radiation pattern fill */
+.radiation-ring {
+  stroke: rgba(0, 255, 179, 0.2);
+  fill: none;
+  stroke-width: 1;
+}
+
+/* Tooltip */
+.tooltip-container {
+  position: relative;
+}
+.tooltip-container:hover .tooltip-box {
+  opacity: 1;
+  pointer-events: auto;
+}
+.tooltip-box {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+
+/* Comparison table row */
+.compare-row:nth-child(even) {
+  background: rgba(0, 102, 255, 0.03);
+}
+
+/* Export button */
+.btn-export {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: #7090A0;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 0.7rem;
+  transition: all 0.2s;
+}
+.btn-export:hover {
+  border-color: var(--signal);
+  color: var(--signal);
+}
