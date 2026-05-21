@@ -6,6 +6,23 @@ import {
   getCommonFrequencies, MATERIALS
 } from '../lib/physics';
 import {
+  SURROGATE_OUTPUTS,
+  buildSensitivitySweep,
+  explainSurrogatePrediction,
+  physicsReference,
+  predictWithSurrogate,
+  trainSurrogate,
+} from '../lib/surrogate';
+import {
+  EXPOSURE_LIMITS,
+  TISSUES,
+  buildBioSweeps,
+  calculateBioExposure,
+  checkTissueCompatibility,
+  explainBioExposure,
+  trainBioSurrogate,
+} from '../lib/bioExposure';
+import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Legend
 } from 'recharts';
@@ -48,6 +65,57 @@ function MetricCard({ label, value, unit, sub, color = 'signal', highlight = fal
         {unit && <span className="text-xs" style={{ color: '#506070' }}>{unit}</span>}
       </div>
       {sub && <div className="text-xs mt-1" style={{ color: '#405060' }}>{sub}</div>}
+    </div>
+  );
+}
+
+function BootSplash({ visible }) {
+  const bootSteps = [
+    'Loading transmission-line kernel',
+    'Calibrating substrate library',
+    'Synthesizing RF telemetry',
+    'Priming surrogate workspace',
+  ];
+
+  if (!visible) return null;
+
+  return (
+    <div className="boot-screen">
+      <div className="boot-orbit" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="boot-panel">
+        <div className="text-xs tracking-widest mb-3" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono' }}>
+          ANTENNACRAFT BOOT SEQUENCE
+        </div>
+        <div className="font-display text-3xl md:text-5xl font-black mb-3" style={{ color: '#E0F0FF' }}>
+          RF DESIGN CORE
+        </div>
+        <div className="boot-progress mb-5">
+          <span />
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          {bootSteps.map((step, index) => (
+            <div key={step} className="boot-step" style={{ animationDelay: `${index * 0.45}s` }}>
+              <span className="boot-led" />
+              {step}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatusPill({ label, value, tone = 'signal' }) {
+  const color = tone === 'plasma' ? '#FF3366' : tone === 'yellow' ? '#FFD700' : '#00FFB3';
+  return (
+    <div className="status-pill" style={{ borderColor: `${color}55`, color }}>
+      <span className="status-pulse" style={{ background: color, boxShadow: `0 0 10px ${color}` }} />
+      <span>{label}</span>
+      <strong>{value}</strong>
     </div>
   );
 }
@@ -248,6 +316,602 @@ function S11Chart({ data, freqGHz }) {
   );
 }
 
+function TinyParityPlot({ rows, targetIndex }) {
+  if (!rows?.length) return null;
+  const values = rows.flatMap(row => [row.truth[targetIndex], row.pred[targetIndex]]);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const map = value => 30 + ((value - min) / span) * 220;
+
+  return (
+    <svg width="100%" height="280" viewBox="0 0 280 280" role="img" aria-label="Parity plot">
+      <rect x="0" y="0" width="280" height="280" fill="transparent" />
+      <line x1="30" y1="250" x2="250" y2="30" stroke="#FFD700" strokeWidth="1" strokeDasharray="5 5" />
+      {rows.map((row, i) => (
+        <circle
+          key={i}
+          cx={map(row.truth[targetIndex])}
+          cy={280 - map(row.pred[targetIndex])}
+          r="2.2"
+          fill="rgba(0,255,179,0.55)"
+        />
+      ))}
+      <line x1="30" y1="250" x2="250" y2="250" stroke="#1A3050" />
+      <line x1="30" y1="30" x2="30" y2="250" stroke="#1A3050" />
+      <text x="128" y="273" fill="#506070" fontSize="9" fontFamily="Share Tech Mono" textAnchor="middle">Physics engine</text>
+      <text x="8" y="146" fill="#506070" fontSize="9" fontFamily="Share Tech Mono" transform="rotate(-90 8 146)" textAnchor="middle">Surrogate</text>
+    </svg>
+  );
+}
+
+function ResidualBars({ rows, targetIndex }) {
+  if (!rows?.length) return null;
+  const residuals = rows.map(row => row.pred[targetIndex] - row.truth[targetIndex]);
+  const buckets = Array.from({ length: 18 }, () => 0);
+  const maxAbs = Math.max(...residuals.map(Math.abs)) || 1;
+  residuals.forEach(value => {
+    const idx = Math.min(17, Math.max(0, Math.floor(((value + maxAbs) / (2 * maxAbs)) * 18)));
+    buckets[idx] += 1;
+  });
+  const maxCount = Math.max(...buckets) || 1;
+
+  return (
+    <div className="h-48 flex items-end gap-1 px-2" style={{ borderBottom: '1px solid #1A3050' }}>
+      {buckets.map((count, index) => (
+        <div
+          key={index}
+          className="flex-1"
+          title={`${count} samples`}
+          style={{
+            height: `${Math.max(4, (count / maxCount) * 170)}px`,
+            background: index < 9 ? 'rgba(0,102,255,0.55)' : 'rgba(255,51,102,0.55)',
+            border: '1px solid rgba(255,255,255,0.06)',
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ExplainableAI({ explanation, target }) {
+  if (!explanation) return null;
+  const strongest = explanation.sensitivities[0];
+
+  return (
+    <div className="panel p-5 xai-panel">
+      <SectionHeader label="Explainable AI Report" icon="XAI" />
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-5">
+        <div className="explain-card lg:col-span-2">
+          <div className="text-xs mb-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>MODEL STORY</div>
+          <div className="space-y-2 text-sm" style={{ color: '#B8CCE0', lineHeight: 1.65 }}>
+            {explanation.narrative.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
+        </div>
+        <div className="explain-card">
+          <div className="text-xs mb-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>CURRENT TARGET</div>
+          <div className="font-display text-xl mb-2" style={{ color: '#00FFB3' }}>{target.label}</div>
+          <div className="text-xs" style={{ color: '#A0B0C0', fontFamily: 'Share Tech Mono', lineHeight: 1.6 }}>
+            Prediction: <span style={{ color: '#E0F0FF' }}>{explanation.prediction} {target.unit}</span>
+          </div>
+          {strongest && (
+            <div className="mt-3 text-xs" style={{ color: '#FFD700', fontFamily: 'Share Tech Mono', lineHeight: 1.6 }}>
+              Most sensitive input: {strongest.label}. A small increase {strongest.direction} this output by about {Math.abs(strongest.change)} {target.unit}.
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className="explain-card">
+          <div className="text-xs mb-3" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>LOCAL SENSITIVITY</div>
+          <div className="space-y-3">
+            {explanation.sensitivities.map((item) => (
+              <div key={item.label}>
+                <div className="flex justify-between text-xs mb-1" style={{ fontFamily: 'Share Tech Mono' }}>
+                  <span style={{ color: '#A0B0C0' }}>{item.label}</span>
+                  <span style={{ color: item.change >= 0 ? '#00FFB3' : '#FF3366' }}>
+                    {item.change >= 0 ? '+' : ''}{item.change} {target.unit}
+                  </span>
+                </div>
+                <div className="explain-meter">
+                  <span style={{ width: `${Math.min(100, item.absChange / (explanation.sensitivities[0]?.absChange || 1) * 100)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="explain-card">
+          <div className="text-xs mb-3" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>ENGINEERED FEATURES</div>
+          <div className="space-y-3 max-h-72 overflow-auto pr-1">
+            {explanation.features.slice(0, 8).map((feature) => (
+              <div key={feature.key}>
+                <div className="flex justify-between text-xs mb-1" style={{ fontFamily: 'Share Tech Mono' }}>
+                  <span style={{ color: '#A0B0C0' }}>{feature.label}</span>
+                  <span style={{ color: feature.zScore >= 0 ? '#00FFB3' : '#FF3366' }}>{feature.signal}</span>
+                </div>
+                <div className="text-[10px] mb-1" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>
+                  value={feature.value} {feature.unit} | z={feature.zScore}
+                </div>
+                <div className="text-[10px]" style={{ color: '#6F8295', lineHeight: 1.5 }}>
+                  {feature.reason}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="explain-card mt-4">
+        <div className="text-xs mb-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>NEAREST RBF ACTIVATIONS</div>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          {explanation.centerActivations.map((center) => (
+            <div key={center.index} className="activation-chip">
+              <span>Center {center.index}</span>
+              <strong>{center.activation}</strong>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BioExposureTab({ freqGHz, gainEstimate }) {
+  const [bioMode, setBioMode] = useState('exposure');
+  const [inputPowerW, setInputPowerW] = useState(0.25);
+  const [gainDbi, setGainDbi] = useState(gainEstimate ?? 6);
+  const [distanceM, setDistanceM] = useState(0.15);
+  const [exposureSeconds, setExposureSeconds] = useState(300);
+  const [tissueIdx, setTissueIdx] = useState(1);
+  const [reference, setReference] = useState('public');
+  const [couplingFactor, setCouplingFactor] = useState(0.35);
+  const [massKg, setMassKg] = useState(0.02);
+  const [threshold, setThreshold] = useState(0.15);
+  const [measuredEps, setMeasuredEps] = useState(52.7);
+  const [measuredSigma, setMeasuredSigma] = useState(1.74);
+  const [measuredDensity, setMeasuredDensity] = useState(1090);
+  const [bioRun, setBioRun] = useState(null);
+
+  const tissue = TISSUES[tissueIdx];
+  const bioInput = {
+    frequencyGHz: freqGHz,
+    inputPowerW,
+    gainDbi,
+    distanceM,
+    exposureSeconds,
+    tissue,
+    reference,
+    couplingFactor,
+    organismMassKg: massKg,
+  };
+  const exposure = calculateBioExposure(bioInput);
+  const sweeps = useMemo(() => buildBioSweeps(bioInput), [freqGHz, inputPowerW, gainDbi, distanceM, exposureSeconds, tissueIdx, reference, couplingFactor, massKg]);
+  const bioExplanation = explainBioExposure(bioInput, exposure);
+  const compatibility = checkTissueCompatibility(tissue, {
+    epsilon: measuredEps,
+    sigma: measuredSigma,
+    density: measuredDensity,
+  }, threshold);
+
+  const runBioSurrogate = useCallback(() => {
+    setBioRun(trainBioSurrogate(900));
+  }, []);
+
+  const ratioColor = exposure.riskIndex <= 0.5 ? 'signal' : exposure.riskIndex <= 1 ? 'yellow' : 'plasma';
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="panel p-5">
+        <SectionHeader label="Bio-Exposure Pipeline" icon="BIO" />
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          {[
+            ['RF source', 'Antenna/MIC frequency, power, gain'],
+            ['Field estimate', 'Power density and electric field'],
+            ['Living medium', 'Tissue dielectric and thermal properties'],
+            ['Effect metrics', 'SAR, thermal rise, reference ratios'],
+          ].map(([title, body], index) => (
+            <div key={title} className="explain-card">
+              <div className="text-xs mb-2" style={{ color: '#00FFB3', fontFamily: 'Share Tech Mono' }}>0{index + 1} / {title}</div>
+              <div className="text-xs" style={{ color: '#A0B0C0', lineHeight: 1.6 }}>{body}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex gap-2 overflow-x-auto">
+        {[
+          ['exposure', 'BIO EXPOSURE'],
+          ['compatibility', 'TISSUE CHECKER'],
+          ['surrogate', 'BIO SURROGATE'],
+        ].map(([id, label]) => (
+          <button key={id} onClick={() => setBioMode(id)}
+            className="px-4 py-2 text-xs font-display tracking-widest"
+            style={{
+              background: bioMode === id ? 'rgba(0,255,179,0.1)' : 'rgba(10,21,32,0.72)',
+              border: `1px solid ${bioMode === id ? '#00FFB3' : '#1A3050'}`,
+              color: bioMode === id ? '#00FFB3' : '#7090A0',
+              borderRadius: 6,
+            }}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {bioMode === 'exposure' && (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <div className="flex flex-col gap-4">
+            <div className="panel p-5">
+              <SectionHeader label="Exposure Inputs" icon="RF" />
+              <div className="space-y-3">
+                <TechInput label="INPUT POWER" value={inputPowerW} onChange={setInputPowerW} min={0.001} max={5} step={0.01} unit="W" />
+                <TechInput label="ANTENNA / MIC GAIN" value={gainDbi} onChange={setGainDbi} min={-10} max={20} step={0.1} unit="dBi" />
+                <TechInput label="DISTANCE TO ORGANISM" value={distanceM} onChange={setDistanceM} min={0.005} max={2} step={0.005} unit="m" />
+                <TechInput label="EXPOSURE DURATION" value={exposureSeconds} onChange={setExposureSeconds} min={1} max={7200} step={10} unit="s" />
+                <TechInput label="COUPLING FACTOR" value={couplingFactor} onChange={setCouplingFactor} min={0.01} max={1} step={0.01} unit="0-1" />
+                <TechInput label="ORGANISM / SAMPLE MASS" value={massKg} onChange={setMassKg} min={0.001} max={5} step={0.001} unit="kg" />
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono' }}>TISSUE / ORGANISM MEDIUM</label>
+                  <select value={tissueIdx} onChange={e => setTissueIdx(+e.target.value)} className="tech-input px-3 py-2 text-xs rounded w-full">
+                    {TISSUES.map((item, i) => <option key={item.name} value={i}>{item.name} - {item.category}</option>)}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono' }}>REFERENCE SET</label>
+                  <select value={reference} onChange={e => setReference(e.target.value)} className="tech-input px-3 py-2 text-xs rounded w-full">
+                    {Object.entries(EXPOSURE_LIMITS).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="xl:col-span-2 flex flex-col gap-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <MetricCard label="POWER DENSITY" value={exposure.powerDensity} unit="W/m2" color={ratioColor} highlight />
+              <MetricCard label="E-FIELD" value={exposure.electricField} unit="V/m" color="wave" />
+              <MetricCard label="SAR" value={exposure.sar} unit="W/kg" color={ratioColor} highlight />
+              <MetricCard label="TEMP RISE" value={exposure.deltaT} unit="K" color="yellow" />
+              <MetricCard label="EIRP" value={exposure.eirpW} unit="W" color="orange" />
+              <MetricCard label="ABSORBED POWER" value={exposure.absorbedPower} unit="W" color="plasma" />
+              <MetricCard label="REF RATIO" value={exposure.riskIndex} unit="x" color={ratioColor} sub={exposure.status} />
+              <MetricCard label="DRIVER" value={exposure.dominantDriver} color="signal" />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="panel p-5">
+                <SectionHeader label="SAR vs Distance" icon="D" />
+                <ResponsiveContainer width="100%" height={230}>
+                  <LineChart data={sweeps.distance}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1A3050" />
+                    <XAxis dataKey="x" tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                    <YAxis tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                    <Tooltip contentStyle={{ background: '#0A1520', border: '1px solid #1A3050', fontFamily: 'Share Tech Mono', fontSize: 11 }} />
+                    <Line type="monotone" dataKey="sar" stroke="#00FFB3" strokeWidth={2} dot={false} />
+                    <Line type="monotone" dataKey="risk" stroke="#FF3366" strokeWidth={2} dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="panel p-5">
+                <SectionHeader label="SAR vs Power" icon="P" />
+                <ResponsiveContainer width="100%" height={230}>
+                  <LineChart data={sweeps.power}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1A3050" />
+                    <XAxis dataKey="x" tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                    <YAxis tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                    <Tooltip contentStyle={{ background: '#0A1520', border: '1px solid #1A3050', fontFamily: 'Share Tech Mono', fontSize: 11 }} />
+                    <Line type="monotone" dataKey="sar" stroke="#FFD700" strokeWidth={2} dot={false} />
+                    <Line type="monotone" dataKey="deltaT" stroke="#0066FF" strokeWidth={2} dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="panel p-5">
+              <SectionHeader label="Biological Interpretation" icon="XAI" />
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="explain-card">
+                  <div className="text-xs mb-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>PRIMARY MODELED EFFECT</div>
+                  <div className="font-display text-lg mb-2" style={{ color: '#00FFB3' }}>{bioExplanation.primaryEffect}</div>
+                  <div className="text-xs" style={{ color: '#A0B0C0', lineHeight: 1.7 }}>
+                    The model estimates RF energy absorption using SAR = sigma * E^2 / rho and a first-order temperature rise from exposure duration and heat capacity.
+                  </div>
+                </div>
+                <div className="explain-card">
+                  <div className="text-xs mb-3" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>DOMINANT FACTORS</div>
+                  <div className="space-y-2">
+                    {bioExplanation.factors.slice(0, 4).map((factor) => (
+                      <div key={factor.label} className="text-xs" style={{ color: '#A0B0C0', lineHeight: 1.5 }}>
+                        <span style={{ color: '#FFD700' }}>{factor.label}:</span> {factor.text}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 text-xs" style={{ color: '#FFB4C7', fontFamily: 'Share Tech Mono', lineHeight: 1.7 }}>
+                Caveat: this is a screening model, not a full-wave biological simulation. It does not model perfusion, thermoregulation, organism geometry, or non-thermal mechanisms.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bioMode === 'compatibility' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="panel p-5">
+            <SectionHeader label="Tissue Compatibility Checker" icon="TISSUE" />
+            <div className="space-y-3">
+              <div className="flex flex-col gap-1">
+                <label className="text-xs" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono' }}>REFERENCE TISSUE</label>
+                <select value={tissueIdx} onChange={e => setTissueIdx(+e.target.value)} className="tech-input px-3 py-2 text-xs rounded w-full">
+                  {TISSUES.map((item, i) => <option key={item.name} value={i}>{item.name}</option>)}
+                </select>
+              </div>
+              <TechInput label="MEASURED PERMITTIVITY" value={measuredEps} onChange={setMeasuredEps} min={1} max={100} step={0.1} unit="er" />
+              <TechInput label="MEASURED CONDUCTIVITY" value={measuredSigma} onChange={setMeasuredSigma} min={0.001} max={10} step={0.01} unit="S/m" />
+              <TechInput label="MEASURED DENSITY" value={measuredDensity} onChange={setMeasuredDensity} min={100} max={2000} step={5} unit="kg/m3" />
+              <TechInput label="TOLERANCE THRESHOLD" value={threshold} onChange={setThreshold} min={0.01} max={1} step={0.01} unit="ratio" />
+            </div>
+          </div>
+
+          <div className="lg:col-span-2 flex flex-col gap-5">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <MetricCard label="SIMILARITY" value={compatibility.similarity} unit="%" color={compatibility.compatible ? 'signal' : 'plasma'} highlight />
+              <MetricCard label="AVG DIFFERENCE" value={compatibility.avgDiff} unit="%" color="yellow" />
+              <MetricCard label="PERMITTIVITY DELTA" value={compatibility.permDiff} unit="%" color="wave" />
+              <MetricCard label="CONDUCTIVITY DELTA" value={compatibility.condDiff} unit="%" color="orange" />
+            </div>
+            <div className="panel p-5">
+              <SectionHeader label="Reference vs Measured" icon="CMP" />
+              <ResponsiveContainer width="100%" height={260}>
+                <RadarChart data={[
+                  { metric: 'Permittivity', reference: tissue.epsilon, measured: measuredEps },
+                  { metric: 'Conductivity x20', reference: tissue.sigma * 20, measured: measuredSigma * 20 },
+                  { metric: 'Density /20', reference: tissue.density / 20, measured: measuredDensity / 20 },
+                ]}>
+                  <PolarGrid stroke="#1A3050" />
+                  <PolarAngleAxis dataKey="metric" tick={{ fill: '#7090A0', fontSize: 10 }} />
+                  <PolarRadiusAxis tick={{ fill: '#506070', fontSize: 9 }} />
+                  <Radar name="Reference" dataKey="reference" stroke="#00FFB3" fill="#00FFB3" fillOpacity={0.18} />
+                  <Radar name="Measured" dataKey="measured" stroke="#FF3366" fill="#FF3366" fillOpacity={0.12} />
+                  <Legend />
+                </RadarChart>
+              </ResponsiveContainer>
+              <div className="text-xs mt-3" style={{ color: '#A0B0C0', fontFamily: 'Share Tech Mono' }}>
+                Result: {compatibility.compatible ? 'compatible within selected tolerance' : 'not compatible within selected tolerance'}.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bioMode === 'surrogate' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="panel p-5">
+            <SectionHeader label="Bio Surrogate" icon="ML" />
+            <div className="text-xs mb-4" style={{ color: '#A0B0C0', lineHeight: 1.7 }}>
+              This validates a fast bio-exposure surrogate against synthetic samples generated from the SAR/power-density screening model.
+            </div>
+            <button onClick={runBioSurrogate} className="btn-primary w-full py-3 rounded">TRAIN BIO SURROGATE</button>
+          </div>
+          <div className="lg:col-span-2">
+            {bioRun ? (
+              <div className="flex flex-col gap-4">
+                <div className="panel p-4">
+                  <div className="text-xs" style={{ color: '#FFD700', fontFamily: 'Share Tech Mono', lineHeight: 1.7 }}>
+                    Model: {bioRun.model}. This is a transparent physics-embedded baseline for SAR/exposure screening, not a full-wave or experimental biological validation.
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {bioRun.metrics.map((metric) => (
+                    <MetricCard key={metric.key} label={`${metric.label} R2`} value={metric.r2} sub={`RMSE ${metric.rmse} ${metric.unit}`} color={metric.r2 > 0.98 ? 'signal' : 'yellow'} />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="panel p-10 text-center">
+                <div className="font-display text-xl mb-3" style={{ color: '#00FFB3' }}>Bio surrogate not trained yet</div>
+                <div className="text-xs" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>
+                  Train it to report held-out SAR, temperature-rise, power-density, and reference-ratio metrics.
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SurrogateTab({ freqGHz, h_mm, substrate }) {
+  const [sampleCount, setSampleCount] = useState(1200);
+  const [hiddenUnits, setHiddenUnits] = useState(160);
+  const [ridge, setRidge] = useState(0.0015);
+  const [targetKey, setTargetKey] = useState('L');
+  const [training, setTraining] = useState(false);
+  const [run, setRun] = useState(null);
+  const [liveFreq, setLiveFreq] = useState(freqGHz);
+  const [liveH, setLiveH] = useState(h_mm);
+  const [liveEps, setLiveEps] = useState(substrate.epsilon);
+  const [liveTanD, setLiveTanD] = useState(substrate.tand);
+
+  const targetIndex = SURROGATE_OUTPUTS.findIndex(output => output.key === targetKey);
+  const target = SURROGATE_OUTPUTS[targetIndex] || SURROGATE_OUTPUTS[0];
+
+  const train = useCallback(() => {
+    setTraining(true);
+    window.setTimeout(() => {
+      const trained = trainSurrogate({
+        nSamples: sampleCount,
+        hiddenUnits,
+        ridge,
+        seed: 42,
+      });
+      setRun(trained);
+      setTraining(false);
+    }, 20);
+  }, [sampleCount, hiddenUnits, ridge]);
+
+  const liveInput = [liveFreq, liveH, liveEps, liveTanD];
+  const livePrediction = run ? predictWithSurrogate(run.model, liveInput) : null;
+  const livePhysics = run ? physicsReference(liveInput) : null;
+  const explanation = run ? explainSurrogatePrediction(run.model, liveInput, targetKey) : null;
+  const sweep = useMemo(() => (
+    run ? buildSensitivitySweep(run.model, liveInput, targetKey) : []
+  ), [run, liveFreq, liveH, liveEps, liveTanD, targetKey]);
+
+  const exportDataset = useCallback(() => {
+    if (!run) return;
+    const header = ['freq_GHz', 'h_mm', 'epsilon_r', 'tan_delta', ...SURROGATE_OUTPUTS.map(o => o.key)];
+    const rows = run.dataset.map(row => [...row.input, ...row.output].map(value => Number(value).toPrecision(8)).join(','));
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'surrogate_physics_dataset.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [run]);
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+      <div className="flex flex-col gap-4">
+        <div className="panel p-5">
+          <SectionHeader label="Training Configuration" icon="ML" />
+          <div className="space-y-3">
+            <TechInput label="SYNTHETIC SAMPLES" value={sampleCount} onChange={setSampleCount} min={400} max={5000} step={100} unit="rows" />
+            <TechInput label="RBF CENTERS" value={hiddenUnits} onChange={setHiddenUnits} min={32} max={260} step={8} unit="basis" />
+            <TechInput label="RIDGE LAMBDA" value={ridge} onChange={setRidge} min={0.001} max={0.2} step={0.001} unit="L2" />
+            <div className="flex flex-col gap-1">
+              <label className="text-xs" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono' }}>TARGET FOR PLOTS</label>
+              <select value={targetKey} onChange={e => setTargetKey(e.target.value)} className="tech-input px-3 py-2 text-xs rounded w-full">
+                {SURROGATE_OUTPUTS.map(output => (
+                  <option key={output.key} value={output.key}>{output.label}</option>
+                ))}
+              </select>
+            </div>
+            <button onClick={train} disabled={training} className="btn-primary w-full py-3 rounded">
+              {training ? 'TRAINING...' : 'TRAIN SURROGATE'}
+            </button>
+          </div>
+        </div>
+
+        <div className="panel p-5">
+          <SectionHeader label="Method Audit" icon="REF" />
+          <div className="space-y-2 text-xs" style={{ color: '#7090A0', fontFamily: 'Share Tech Mono', lineHeight: 1.65 }}>
+            <div>Generator: in-app transmission-line physics engine.</div>
+            <div>Inputs: frequency, substrate height, relative permittivity, loss tangent.</div>
+            <div>Outputs: patch L/W, effective permittivity, fractional bandwidth, gain, minimum S11.</div>
+            <div>Validation: fixed 80/20 holdout split, reported RMSE/MAE/R2 against physics outputs.</div>
+            <div style={{ color: '#FFD700' }}>Scope: this validates the surrogate against the analytical model, not against CST/HFSS/full-wave data.</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="xl:col-span-2 flex flex-col gap-6">
+        {run ? (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+              {run.testMetrics.map(metric => (
+                <MetricCard
+                  key={metric.key}
+                  label={`${metric.label} R2`}
+                  value={metric.r2}
+                  sub={`RMSE ${metric.rmse} ${metric.unit}`}
+                  color={metric.r2 > 0.98 ? 'signal' : metric.r2 > 0.9 ? 'yellow' : 'plasma'}
+                />
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="panel p-5">
+                <SectionHeader label={`Parity Plot: ${target.label}`} icon="PLOT" />
+                <TinyParityPlot rows={run.parity} targetIndex={targetIndex} />
+                <div className="text-xs mt-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>
+                  Dashed line is perfect agreement with the physics engine.
+                </div>
+              </div>
+
+              <div className="panel p-5">
+                <SectionHeader label={`Residuals: ${target.label}`} icon="ERR" />
+                <ResidualBars rows={run.parity} targetIndex={targetIndex} />
+                <div className="text-xs mt-2" style={{ color: '#506070', fontFamily: 'Share Tech Mono' }}>
+                  Residual = surrogate minus physics reference.
+                </div>
+              </div>
+            </div>
+
+            <div className="panel p-5">
+              <SectionHeader label={`Frequency Sweep: ${target.label}`} icon="SWEEP" />
+              <ResponsiveContainer width="100%" height={240}>
+                <LineChart data={sweep}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1A3050" />
+                  <XAxis dataKey="f" tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                  <YAxis tick={{ fill: '#506070', fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                  <Tooltip contentStyle={{ background: '#0A1520', border: '1px solid #1A3050', fontFamily: 'Share Tech Mono', fontSize: 11 }} />
+                  <Legend wrapperStyle={{ fontSize: 10, fontFamily: 'Share Tech Mono' }} />
+                  <Line type="monotone" dataKey="physics" stroke="#00FFB3" strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="surrogate" stroke="#FF3366" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="panel p-5">
+              <SectionHeader label="Live Forward Prediction" icon="LIVE" />
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+                <TechInput label="FREQUENCY" value={liveFreq} onChange={setLiveFreq} min={0.6} max={12} step={0.05} unit="GHz" />
+                <TechInput label="HEIGHT" value={liveH} onChange={setLiveH} min={0.2} max={5} step={0.05} unit="mm" />
+                <TechInput label="EPSILON R" value={liveEps} onChange={setLiveEps} min={2} max={12} step={0.1} unit="er" />
+                <TechInput label="TAN DELTA" value={liveTanD} onChange={setLiveTanD} min={0.0002} max={0.03} step={0.0001} unit="loss" />
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs" style={{ fontFamily: 'Share Tech Mono', borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #1A3050' }}>
+                      {['Output', 'Surrogate', 'Physics', 'Abs. Error'].map(h => (
+                        <th key={h} className="py-2 px-3 text-left" style={{ color: '#506070' }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {SURROGATE_OUTPUTS.map(output => {
+                      const pred = livePrediction?.[output.key];
+                      const phys = livePhysics?.[output.key];
+                      const err = Math.abs((pred ?? 0) - (phys ?? 0));
+                      return (
+                        <tr key={output.key} style={{ borderBottom: '1px solid #0F2030' }}>
+                          <td className="py-2 px-3" style={{ color: '#A0B0C0' }}>{output.label}</td>
+                          <td className="py-2 px-3" style={{ color: '#00FFB3' }}>{pred} {output.unit}</td>
+                          <td className="py-2 px-3" style={{ color: '#E0F0FF' }}>{phys} {output.unit}</td>
+                          <td className="py-2 px-3" style={{ color: '#FFD700' }}>{err.toPrecision(4)} {output.unit}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <button onClick={exportDataset} className="btn-export mt-4 px-4 py-2 rounded">EXPORT SYNTHETIC DATASET</button>
+            </div>
+
+            <ExplainableAI explanation={explanation} target={target} />
+          </>
+        ) : (
+          <div className="panel p-10 text-center">
+            <div className="font-display text-xl mb-3" style={{ color: '#00FFB3' }}>Surrogate model not trained yet</div>
+            <div className="text-xs max-w-xl mx-auto" style={{ color: '#506070', fontFamily: 'Share Tech Mono', lineHeight: 1.8 }}>
+              Train a seeded surrogate to reproduce the analytical physics engine. The resulting metrics, plots, and dataset export are intended for transparent experiments and paper-ready reporting.
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---- Comparison Table ----
 function ComparisonTable({ entries }) {
   if (entries.length === 0) return (
@@ -286,6 +950,7 @@ function ComparisonTable({ entries }) {
 
 // ---- Main App ----
 export default function AntennaDesigner() {
+  const [booting, setBooting] = useState(true);
   const [tab, setTab] = useState('calculator');
   const [mode, setMode] = useState('standard');
   const [freqGHz, setFreqGHz] = useState(2.45);
@@ -299,6 +964,11 @@ export default function AntennaDesigner() {
 
   const substrate = MATERIALS.substrates[substrateIdx];
   const conductor = MATERIALS.conductors[conductorIdx];
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setBooting(false), 3800);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const calculate = useCallback(() => {
     const dims = calcPatchDimensions(freqGHz, h_mm, substrate.epsilon);
@@ -366,12 +1036,15 @@ export default function AntennaDesigner() {
     { id: 'calculator', label: 'CALCULATOR' },
     { id: 'analysis', label: 'RF ANALYSIS' },
     { id: 'patterns', label: 'PATTERNS' },
+    { id: 'surrogate', label: 'ML SURROGATE' },
+    { id: 'bio', label: 'BIO EXPOSURE' },
     { id: 'compare', label: `COMPARE (${compared.length})` },
     { id: 'materials', label: 'MATERIALS' },
   ];
 
   return (
     <div className="min-h-screen grid-bg" style={{ background: '#050A0E' }}>
+      <BootSplash visible={booting} />
       {/* Header */}
       <header className="border-b" style={{ borderColor: '#1A3050', background: 'rgba(5,10,14,0.95)', backdropFilter: 'blur(10px)' }}>
         <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
@@ -401,6 +1074,10 @@ export default function AntennaDesigner() {
             <div className="hidden md:flex items-center gap-2 text-xs" style={{ fontFamily: 'Share Tech Mono', color: '#304050' }}>
               <GlowDot active={true} />
               <span style={{ color: '#506070' }}>SYSTEM NOMINAL</span>
+            </div>
+            <div className="hidden xl:flex items-center gap-2">
+              <StatusPill label="Physics" value="TLM" />
+              <StatusPill label="Surrogate" value="RBF" tone="yellow" />
             </div>
             <div className="text-xs px-3 py-1 rounded" style={{ background: '#0A2030', border: '1px solid #1A3050', fontFamily: 'Share Tech Mono', color: '#00FFB360' }}>
               CALC #{calcCount.toString().padStart(4, '0')}
@@ -740,6 +1417,16 @@ export default function AntennaDesigner() {
                 <div className="text-center py-8 text-xs" style={{ color: '#304050', fontFamily: 'Share Tech Mono' }}>Run a calculation first</div>}
             </div>
           </div>
+        )}
+
+        {/* ===== ML SURROGATE TAB ===== */}
+        {tab === 'surrogate' && (
+          <SurrogateTab freqGHz={freqGHz} h_mm={h_mm} substrate={substrate} />
+        )}
+
+        {/* ===== BIO EXPOSURE TAB ===== */}
+        {tab === 'bio' && (
+          <BioExposureTab freqGHz={freqGHz} gainEstimate={results?.gain?.gain_dB} />
         )}
 
         {/* ===== COMPARE TAB ===== */}
